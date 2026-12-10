@@ -1,0 +1,28 @@
+rules_version = '2';
+service cloud.firestore {
+ match /databases/{database}/documents {
+  function signedIn() { return request.auth != null && request.auth.token.email_verified == true && request.auth.token.firebase.sign_in_provider == 'google.com'; }
+  function email() { return request.auth.token.email.lower(); }
+  function owner() { return signedIn() && email() == 'kevin99102002@gmail.com'; }
+  function member() { return signedIn() && exists(/databases/$(database)/documents/members/$(email())) && get(/databases/$(database)/documents/members/$(email())).data.role in ['owner','reader','editor']; }
+  function editor() { return member() && (owner() || get(/databases/$(database)/documents/members/$(email())).data.role == 'editor'); }
+  match /members/{address} {
+   allow get: if signedIn() && (owner() || email() == address);
+   allow list: if owner();
+   allow create, update: if owner() && address != 'kevin99102002@gmail.com'
+    && request.resource.data.keys().hasOnly(['email','role','updatedAt'])
+    && request.resource.data.email == address && address == address.lower()
+    && request.resource.data.role in ['reader','editor'] && request.resource.data.updatedAt == request.time;
+   allow delete: if owner() && address != 'kevin99102002@gmail.com';
+  }
+  match /workspace/channels {
+   allow read: if member();
+   allow update: if editor()
+    && request.resource.data.keys().hasOnly(['channels','revision','updatedAt','updatedBy'])
+    && request.resource.data.channels is list && request.resource.data.channels.size() > 0 && request.resource.data.channels.size() <= 500
+    && request.resource.data.revision == resource.data.revision + 1
+    && request.resource.data.updatedAt == request.time && request.resource.data.updatedBy == email();
+  }
+  match /{document=**} { allow read, write: if false; }
+ }
+}

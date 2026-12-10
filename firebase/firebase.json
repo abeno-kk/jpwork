@@ -1,0 +1,13 @@
+{
+  "firestore": {
+    "rules": "firestore.rules"
+  },
+  "auth": {
+    "providers": {
+      "googleSignIn": {
+        "supportEmail": "kevin99102002@gmail.com",
+        "oAuthBrandDisplayName": "JPWork Channels"
+      }
+    }
+  }
+}
