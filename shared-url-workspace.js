@@ -14,11 +14,21 @@
  function showLoginExpired(error){if(!/登入已過期或無效/.test(String(error?.message||error)))return;
   relogin.hidden=false;shadow.getElementById('account').textContent='登入已過期，請重新登入。';shadow.getElementById('status').textContent='請點下方按鈕重新 Google 登入，完成後會回到 URL 拼接。';
  }
- function runner(success=()=>{},failure=()=>{}){const chain={withSuccessHandler:fn=>runner(fn,failure),withFailureHandler:fn=>runner(success,fn)};for(const action of ['loadEditor','saveChannels','authorizeTokenQuery'])chain[action]=(...args)=>{fetch("https://script.google.com/macros/s/AKfycbygB6VvngKTmor2lGrRDFCr9S21wVmDFLR1wNxRKBbTXbXedzr13TfdvT46PLhwQXYd7g/exec",{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},credentials:'omit',referrerPolicy:'no-referrer',body:JSON.stringify({action,args})}).then(r=>{if(!r.ok)throw Error('共用服務回應 HTTP '+r.status);return r.json();}).then(r=>{if(!r.ok)throw Error(r.error);success(r.data);}).catch(error=>{failure(error);showLoginExpired(error);});};return chain;}
+ async function sharedRequest(action,args){
+  const controller=new AbortController();let timer;
+  const timeout=new Promise((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(new Error(action==='saveChannels'?'儲存回應逾時，結果尚未確認。請先重新同步確認資料，勿直接重複儲存。':'共用服務連線逾時，請按「重新同步渠道」重試；若仍失敗，請重新登入。'));},20000);});
+  try{return await Promise.race([timeout,(async()=>{
+   const response=await fetch('https://script.google.com/macros/s/AKfycbygB6VvngKTmor2lGrRDFCr9S21wVmDFLR1wNxRKBbTXbXedzr13TfdvT46PLhwQXYd7g/exec',{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},credentials:'omit',referrerPolicy:'no-referrer',signal:controller.signal,body:JSON.stringify({action,args})});
+   if(!response.ok)throw Error('共用服務回應 HTTP '+response.status+'，請稍後重試。');
+   let result;try{result=await response.json();}catch(e){if(controller.signal.aborted)throw e;throw Error('共用服務未回傳有效資料，請重新登入後再試。');}
+   if(!result.ok)throw Error(result.error||'讀取共用資料失敗。');return result.data;
+  })()]);}catch(error){if(error instanceof TypeError)throw Error('無法連線至 Google 共用服務，請檢查網路後按「重新同步渠道」。');throw error;}finally{clearTimeout(timer);}
+ }
+ function runner(success=()=>{},failure=()=>{}){const chain={withSuccessHandler:fn=>runner(fn,failure),withFailureHandler:fn=>runner(success,fn)};for(const action of ['loadEditor','saveChannels','authorizeTokenQuery'])chain[action]=(...args)=>{sharedRequest(action,args).then(success).catch(error=>{failure(error);showLoginExpired(error);if(action==='loadEditor')relogin.hidden=false;});};return chain;}
  const google={script:{get run(){return runner();},url:{getLocation:fn=>fn({hash:ticket})},history:{replace(){}}}};
  
 let loginTicket='';const $=id=>document.getElementById(id);let channels=[],draft=[],revision='',editingRevision='',canEdit=false,busy=false,requestId=0,queriedUid='';
-function message(text){$('status').textContent=text;}function toggle(b){busy=b;$('save').disabled=b;$('add').disabled=b;$('manage').disabled=b||!canEdit;document.querySelectorAll('#rows input,#rows button').forEach(e=>e.disabled=b);}
+function message(text){$('status').textContent=text;}function toggle(b){busy=b;$('reload').disabled=b;$('save').disabled=b;$('add').disabled=b;$('manage').disabled=b||!canEdit;document.querySelectorAll('#rows input,#rows button').forEach(e=>e.disabled=b);}
 function domain(raw){
  let value=String(raw||'').trim();if(!value||/\s/.test(value))throw Error('請輸入有效的渠道網址，網址內不能包含空白。');
  if(value.startsWith('//'))value='https:'+value;
@@ -36,7 +46,7 @@ function update(){
 }
 function populate(){const selected=$('channel').value;$('channel').replaceChildren(...channels.map(r=>new Option(r.name,r.id)));if(channels.some(r=>r.id===selected))$('channel').value=selected;update();}
 function draw(){$('rows').replaceChildren();draft.forEach((row,index)=>{const wrap=document.createElement('div'),name=document.createElement('input'),url=document.createElement('input'),remove=document.createElement('button');name.value=row.name;name.placeholder='渠道名稱';name.setAttribute('aria-label','渠道名稱 '+(index+1));url.value=row.url;url.placeholder='https://';url.setAttribute('aria-label','渠道網址 '+(index+1));name.oninput=()=>row.name=name.value;url.oninput=()=>row.url=url.value;remove.textContent='刪除';remove.disabled=draft.length<=1;remove.onclick=()=>{draft.splice(index,1);draw();};wrap.append(name,url,remove);$('rows').append(wrap);});}
-function load(){if(!$('editor').hidden&&!confirm('重新同步會放棄未儲存的渠道修改，繼續？'))return;$('editor').hidden=true;toggle(true);message('正在驗證資料夾權限並讀取渠道…');google.script.run.withSuccessHandler(data=>{channels=data.channels;revision=data.revision;canEdit=data.canEdit;$('account').textContent='已登入：'+data.email+' · '+(canEdit?'可編輯':'僅檢視');$('builder').hidden=false;populate();toggle(false);message('已同步 '+channels.length+' 個共用渠道。');}).withFailureHandler(e=>{channels=[];revision='';canEdit=false;$('builder').hidden=true;$('editor').hidden=true;$('token').value='';$('output').value='';requestId++;toggle(false);message(e.message||String(e));}).loadEditor(loginTicket);}
+function load(){if(busy)return;if(!$('editor').hidden&&!confirm('重新同步會放棄未儲存的渠道修改，繼續？'))return;$('editor').hidden=true;toggle(true);message('正在驗證資料夾權限並讀取渠道…');google.script.run.withSuccessHandler(data=>{relogin.hidden=true;channels=data.channels;revision=data.revision;canEdit=data.canEdit;$('account').textContent='已登入：'+data.email+' · '+(canEdit?'可編輯':'僅檢視');$('builder').hidden=false;populate();toggle(false);message('已同步 '+channels.length+' 個共用渠道。');}).withFailureHandler(e=>{$('account').textContent='尚未完成權限驗證，請重試。';channels=[];revision='';canEdit=false;$('builder').hidden=true;$('editor').hidden=true;$('token').value='';$('output').value='';requestId++;toggle(false);message(e.message||String(e));}).loadEditor(loginTicket);}
 $('source').onchange=()=>{const manual=$('source').value==='manual';$('channel').hidden=manual;$('custom').hidden=!manual;update();};for(const id of ['channel','custom','aid','token'])$(id).addEventListener('input',update);
 $('uid').oninput=()=>{requestId++;$('query').disabled=false;if(queriedUid){$('token').value='';queriedUid='';update();}$('query-status').textContent='';};$('token').addEventListener('input',()=>{requestId++;$('query').disabled=false;queriedUid='';$('query-status').textContent='手動輸入 TOKEN。';});
 $('query').onclick=async()=>{
@@ -61,4 +71,5 @@ $('manage').onclick=()=>{draft=structuredClone(channels);editingRevision=revisio
 
  document.getElementById('logout').onclick=()=>{ticket='';loginTicket='';requestId++;shadow.replaceChildren();host.hidden=true;gate.hidden=false;};
 })();
+
 
