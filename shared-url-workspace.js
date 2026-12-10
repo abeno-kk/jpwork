@@ -11,8 +11,16 @@
  const relogin=document.createElement('a');relogin.id='relogin';relogin.textContent='重新 Google 登入';relogin.href=realDocument.getElementById('pwa-shared-login').href;relogin.hidden=true;relogin.className='primary';relogin.style.cssText='display:inline-block;padding:12px 18px;border-radius:9px;text-decoration:none;margin-top:8px;';relogin.target='_self';
  shadow.getElementById('status').after(relogin);
  relogin.addEventListener('click',event=>{if(!shadow.getElementById('editor').hidden&&!confirm('重新登入會離開此頁，尚未儲存的渠道修改不會保留。繼續？'))event.preventDefault();});
- function showLoginExpired(error){if(!/登入已過期或無效/.test(String(error?.message||error)))return;
-  relogin.hidden=false;shadow.getElementById('account').textContent='登入已過期，請重新登入。';shadow.getElementById('status').textContent='請點下方按鈕重新 Google 登入，完成後會回到 URL 拼接。';
+ function showServiceError(error,action){
+  const text=String(error?.message||error).replace(/^Error: /,'');
+  relogin.hidden=false;relogin.textContent='重新 Google 登入';
+  let title='共用服務暫時無法讀取',help='1. 請按「重新同步渠道」，等待最多 20 秒，不要連續點擊。\n2. 若重試仍失敗，按「重新 Google 登入」。\n3. 仍無法讀取時，按 Ctrl + Shift + R 強制重新整理，再登入；若仍失敗，請提供完整錯誤訊息。';
+  if(/登入已過期或無效/.test(text)){title='登入已過期';help='請按下方「重新 Google 登入」，完成後會回到 URL 拼接，不需要先登出。';}
+  else if(/未列在指定資料夾|此帳號沒有共用表權限|你只有檢視權限/.test(text)){title='目前帳號沒有此操作的權限';relogin.textContent='切換 Google 帳號';help='請確認登入的是已授權帳號；若帳號正確，請管理者檢查「05_系統開發」資料夾及共用表的分享權限。\n讀取使用需要「檢視者」，修改渠道需要「編輯者」。重新整理無法補上權限。';}
+  else if(/已移出授權資料夾/.test(text)){title='共用表位置異常';relogin.hidden=true;help='請管理者確認共用表仍放在指定的「05_系統開發」資料夾。重新登入無法修復資料表位置。';}
+  else if(action==='saveChannels'){title='渠道尚未確認儲存成功';help='先保留尚未儲存的修改內容。若是逾時或連線中斷，請先重新同步確認結果，不要直接重複儲存。\n重新同步、重新登入或重新整理前，請先複製需要保留的修改。';}
+  shadow.getElementById('account').textContent=title;
+  shadow.getElementById('status').textContent=title+'\n'+help+'\n錯誤訊息：'+text;
  }
  async function sharedRequest(action,args){
   const controller=new AbortController();let timer;
@@ -24,7 +32,7 @@
    if(!result.ok)throw Error(result.error||'讀取共用資料失敗。');return result.data;
   })()]);}catch(error){if(error instanceof TypeError)throw Error('無法連線至 Google 共用服務，請檢查網路後按「重新同步渠道」。');throw error;}finally{clearTimeout(timer);}
  }
- function runner(success=()=>{},failure=()=>{}){const chain={withSuccessHandler:fn=>runner(fn,failure),withFailureHandler:fn=>runner(success,fn)};for(const action of ['loadEditor','saveChannels','authorizeTokenQuery'])chain[action]=(...args)=>{sharedRequest(action,args).then(success).catch(error=>{failure(error);showLoginExpired(error);if(action==='loadEditor')relogin.hidden=false;});};return chain;}
+ function runner(success=()=>{},failure=()=>{}){const chain={withSuccessHandler:fn=>runner(fn,failure),withFailureHandler:fn=>runner(success,fn)};for(const action of ['loadEditor','saveChannels','authorizeTokenQuery'])chain[action]=(...args)=>{sharedRequest(action,args).then(success).catch(error=>{failure(error);showServiceError(error,action);});};return chain;}
  const google={script:{get run(){return runner();},url:{getLocation:fn=>fn({hash:ticket})},history:{replace(){}}}};
  
 let loginTicket='';const $=id=>document.getElementById(id);let channels=[],draft=[],revision='',editingRevision='',canEdit=false,busy=false,requestId=0,queriedUid='';
@@ -46,7 +54,7 @@ function update(){
 }
 function populate(){const selected=$('channel').value;$('channel').replaceChildren(...channels.map(r=>new Option(r.name,r.id)));if(channels.some(r=>r.id===selected))$('channel').value=selected;update();}
 function draw(){$('rows').replaceChildren();draft.forEach((row,index)=>{const wrap=document.createElement('div'),name=document.createElement('input'),url=document.createElement('input'),remove=document.createElement('button');name.value=row.name;name.placeholder='渠道名稱';name.setAttribute('aria-label','渠道名稱 '+(index+1));url.value=row.url;url.placeholder='https://';url.setAttribute('aria-label','渠道網址 '+(index+1));name.oninput=()=>row.name=name.value;url.oninput=()=>row.url=url.value;remove.textContent='刪除';remove.disabled=draft.length<=1;remove.onclick=()=>{draft.splice(index,1);draw();};wrap.append(name,url,remove);$('rows').append(wrap);});}
-function load(){if(busy)return;if(!$('editor').hidden&&!confirm('重新同步會放棄未儲存的渠道修改，繼續？'))return;$('editor').hidden=true;toggle(true);message('正在驗證資料夾權限並讀取渠道…');google.script.run.withSuccessHandler(data=>{relogin.hidden=true;channels=data.channels;revision=data.revision;canEdit=data.canEdit;$('account').textContent='已登入：'+data.email+' · '+(canEdit?'可編輯':'僅檢視');$('builder').hidden=false;populate();toggle(false);message('已同步 '+channels.length+' 個共用渠道。');}).withFailureHandler(e=>{$('account').textContent='尚未完成權限驗證，請重試。';channels=[];revision='';canEdit=false;$('builder').hidden=true;$('editor').hidden=true;$('token').value='';$('output').value='';requestId++;toggle(false);message(e.message||String(e));}).loadEditor(loginTicket);}
+function load(){if(busy)return;if(!$('editor').hidden&&!confirm('重新同步會放棄未儲存的渠道修改，繼續？'))return;$('editor').hidden=true;toggle(true);message('正在驗證資料夾權限並讀取渠道，最多等待 20 秒，請勿連續點擊…');google.script.run.withSuccessHandler(data=>{relogin.hidden=true;channels=data.channels;revision=data.revision;canEdit=data.canEdit;$('account').textContent='已登入：'+data.email+' · '+(canEdit?'可編輯':'僅檢視');$('builder').hidden=false;populate();toggle(false);message('已同步 '+channels.length+' 個共用渠道。');}).withFailureHandler(e=>{$('account').textContent='尚未完成權限驗證，請重試。';channels=[];revision='';canEdit=false;$('builder').hidden=true;$('editor').hidden=true;$('token').value='';$('output').value='';requestId++;toggle(false);message(e.message||String(e));}).loadEditor(loginTicket);}
 $('source').onchange=()=>{const manual=$('source').value==='manual';$('channel').hidden=manual;$('custom').hidden=!manual;update();};for(const id of ['channel','custom','aid','token'])$(id).addEventListener('input',update);
 $('uid').oninput=()=>{requestId++;$('query').disabled=false;if(queriedUid){$('token').value='';queriedUid='';update();}$('query-status').textContent='';};$('token').addEventListener('input',()=>{requestId++;$('query').disabled=false;queriedUid='';$('query-status').textContent='手動輸入 TOKEN。';});
 $('query').onclick=async()=>{
@@ -63,7 +71,7 @@ $('query').onclick=async()=>{
   const matches=text.split(/\r?\n/).map(line=>line.trim().match(/^#?\s*(\d+)\s*[:,：]\s*([a-fA-F0-9]{32})\s*$/)).filter(row=>row&&row[1]===uid).map(row=>row[2]);
   const tokens=[...new Set(matches)];if(tokens.length!==1)throw new Error('查不到此 UID 的唯一有效 TOKEN，請確認 UID。');
   if(id!==requestId)return;$('token').value=tokens[0];queriedUid=uid;$('query-status').textContent='已取得 UID '+uid+' 的 TOKEN。';update();
- }catch(e){if(id!==requestId)return;$('query-status').textContent=e.name==='AbortError'?'TOKEN 查詢逾時，請稍後重試。':e instanceof TypeError?'無法連線至 TOKEN 查詢網站，請確認網路後重試。':String(e.message||e).replace(/^Error: /,'');}
+ }catch(e){if(id!==requestId)return;$('query-status').textContent=e.name==='AbortError'?'TOKEN 查詢逾時，請再按一次「查詢 TOKEN」；若仍失敗，請檢查網路或稍後再試。':e instanceof TypeError?'無法連線至 TOKEN 查詢網站，請確認網路後重試。':String(e.message||e).replace(/^Error: /,'');}
  finally{clearTimeout(timer);if(id===requestId)$('query').disabled=false;}
 };$('uid').onkeydown=e=>{if(e.key==='Enter'){$('query').click();e.preventDefault();}};
 $('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('output').value);$('result-status').textContent='已複製網址。';}catch{$('output').focus();$('output').select();$('result-status').textContent=document.execCommand('copy')?'已複製網址。':'請按 Ctrl+C 複製。';}};$('clear').onclick=()=>{requestId++;queriedUid='';for(const id of ['aid','uid','token','custom'])$(id).value='';$('query').disabled=false;$('query-status').textContent='';update();};
